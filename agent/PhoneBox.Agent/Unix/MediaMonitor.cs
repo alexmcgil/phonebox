@@ -41,10 +41,18 @@ public sealed class MediaMonitor : BackgroundService
     private (string Script, string Dylib)? _macHelper;
     private string _macArtKey = "";
     private string _macArtEncoded = "";
+    private DateTimeOffset? _macArtMissingSince;
+    // Deezer (Electron) republishes the same track's now-playing info without its artwork in about one reading of five,
+    // so the cover blinked; it is only cleared once it has been missing for this long
+    private static readonly TimeSpan ArtMissingGrace = TimeSpan.FromSeconds(3);
     private string _macPositionKey = "";
     private long _macPositionMs;
     private long _macLastRawPositionMs;
     private DateTimeOffset _macPositionAt;
+    private DateTimeOffset? _macLastPublishedAt;
+    private DateTimeOffset? _macHeldPublishedAt;
+    private bool _macLastPlaying;
+    private double _macLastRate;
     private string _macAnchorKey = "";
     private bool _macAnchorPlaying;
     private DateTimeOffset _macAnchorAt;
@@ -505,9 +513,15 @@ public sealed class MediaMonitor : BackgroundService
                 (_, "") => uniqueId,
                 _ => uniqueId + "\n" + contentId,
             };
+            // Spotify publishes a new ContentItemIdentifier on every play/pause (macOS 27: checked), so there it does not
+            // name the track: keying on it reset the position and dropped the artwork each time playback was toggled.
+            // The artist and album (with the title in sourceKey) still tell apart two tracks of the same name.
+            if (bundle == "com.spotify.client" && uniqueId.Length == 0) itemId = Str("Artist", "artist") + "\n" + Str("Album", "album");
             var positionKey = sourceKey + "\n" + itemId;
             var now = sampledAt ?? DateTimeOffset.UtcNow;
             LastSampleTicks = System.Diagnostics.Stopwatch.GetTimestamp(); // the position is as of now, whatever the artwork below takes
+            var sameItem = positionKey == _macPositionKey && _macPositionAt != default;
+            var previousRawPositionMs = _macLastRawPositionMs; // the block below overwrites it
             if (positionKey != _macPositionKey)
             {
                 _macPositionKey = positionKey;
@@ -524,9 +538,21 @@ public sealed class MediaMonitor : BackgroundService
             // ElapsedTime is only valid as of the Timestamp the source published it with (browsers publish it on play,
             // pause and seek, not while playing), so the real position is that plus the time since, at the playback rate
             var publishedAt = MacPublishedAt(data, prefix + "Timestamp", now) ?? MacPublishedAt(data, "timestamp", now);
-            if (publishedAt is { } at)
+            var held = publishedAt is { } stale && !playing && sameItem
+                && (stale == _macHeldPublishedAt || (_macLastPlaying && stale == _macLastPublishedAt));
+            if (held)
             {
-                _macPositionMs = MediaTimeline.AdvancePositionMs(rawPosition, (now - at).TotalMilliseconds, playing, playbackRate, durationMs);
+                // The first update after a pause can still carry the ElapsedTime and Timestamp of the last play update
+                // (Spotify: checked), which would put the bar back to where that update left it. Playback ran until now;
+                // the same update read again while paused (the stream's cached reading) keeps that position. A new
+                // ElapsedTime under the old Timestamp is already where playback stopped, so it is not advanced.
+                if (publishedAt != _macHeldPublishedAt && rawPosition == previousRawPositionMs)
+                    _macPositionMs = MediaTimeline.AdvancePositionMs(_macPositionMs, (now - _macPositionAt).TotalMilliseconds, true, _macLastRate, durationMs);
+                _macLastRawPositionMs = rawPosition;
+            }
+            else if (publishedAt is { } at2)
+            {
+                _macPositionMs = MediaTimeline.AdvancePositionMs(rawPosition, (now - at2).TotalMilliseconds, playing, playbackRate, durationMs);
                 _macLastRawPositionMs = rawPosition;
             }
             else if (bundle is "com.spotify.client" or "com.apple.Music")
@@ -543,15 +569,30 @@ public sealed class MediaMonitor : BackgroundService
                 }
             }
             _macPositionAt = now;
+            _macLastPublishedAt = publishedAt;
+            _macHeldPublishedAt = held ? publishedAt : null;
+            _macLastPlaying = playing;
+            _macLastRate = playbackRate;
             if (durationMs > 0) _macPositionMs = Math.Min(_macPositionMs, durationMs);
 
-            var artKey = positionKey;
-            if (artKey != _macArtKey) { _macArtKey = artKey; _macArtEncoded = ""; Art = null; }
+            var artist = Str("Artist", "artist");
+            var album = Str("Album", "album");
+            // with no item identifiers the position key is just the title, so tell same-titled tracks apart by
+            // artist and album: a new track without artwork must not keep the previous one's cover through the grace.
+            // With an identifier that is the track; a reading that also drops artist or album keeps the cover.
+            var artKey = itemId == "0" ? positionKey + "\n" + artist + "\n" + album : positionKey;
+            if (artKey != _macArtKey) { _macArtKey = artKey; _macArtEncoded = ""; Art = null; _macArtMissingSince = null; }
             var encoded = Str("ArtworkData", "artworkData");
+            if (encoded.Length > 0) _macArtMissingSince = null;
             if (encoded.Length == 0)
             {
-                _macArtEncoded = "";
-                Art = null;
+                // the same track without its artwork: keep the cover through a short gap (see ArtMissingGrace)
+                _macArtMissingSince ??= now;
+                if (Art is null || now - _macArtMissingSince.Value >= ArtMissingGrace)
+                {
+                    _macArtEncoded = "";
+                    Art = null;
+                }
             }
             else if (encoded != _macArtEncoded)
             {
@@ -567,7 +608,7 @@ public sealed class MediaMonitor : BackgroundService
                     if (Art is null || Art.Mime != nextArt.Mime || !Art.Bytes.AsSpan().SequenceEqual(nextArt.Bytes)) { Art = nextArt; _artId++; }
                 }
             }
-            return (new MediaSnapshot(app, title, Str("Artist", "artist"), Str("Album", "album"), playing,
+            return (new MediaSnapshot(app, title, artist, album, playing,
                 _macPositionMs, durationMs, Art is null ? 0 : _artId, duration > 0, playbackRate), "");
         }
         catch (JsonException) { _macPositionKey = ""; return (null, ""); }

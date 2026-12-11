@@ -126,7 +126,9 @@ W.forecast = {
   create(box, { o }) {
     const daily = o.mode === 'daily';
     const row = h('div', 'fc');
-    box.append(h('div', 'w-title', en(daily ? '7-day forecast' : 'Next hours'), h('span', 'w-sub', '')), row);
+    const title = h('div', 'w-title', en(daily ? '7-day forecast' : 'Next hours'), h('span', 'w-sub', ''));
+    let shownTitle = daily ? '7-day forecast' : 'Next hours';
+    box.append(title, row);
     return {
       update() {
         const w = D.weather;
@@ -162,6 +164,9 @@ W.forecast = {
           }
         }
         row.replaceChildren(...cells);
+        // a narrow widget (or a model with a shorter forecast) shows fewer than 7 days: the title must not promise 7
+        const want = !daily ? 'Next hours' : cells.length >= 7 ? '7-day forecast' : 'Forecast';
+        if (want !== shownTitle) { shownTitle = want; title.firstChild.replaceWith(en(want)); }
       },
     };
   },
@@ -229,7 +234,8 @@ W.media = {
       'Internet Radio': '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.2 6.8 18.5 2a1 1 0 0 1 .7 1.9L10.8 7H20a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h2.2zm1.8 5.2a3 3 0 1 0 0 6 3 3 0 0 0 0-6zm6 1.5v1.8h4v-1.8h-4zm0 3.2v1.8h4v-1.8h-4z" fill="#38bdf8"/></svg>',
     };
     let artId = -1, volTimer = 0, volumeRelease = 0, stateGen = 0;
-    img.addEventListener('load', () => { img.classList.add('on'); setArtColor(averageColor(img)); });
+    // a cover that finishes loading after the media went idle (artId 0) stays hidden, under the placeholder
+    img.addEventListener('load', () => { if (!artId) return; img.classList.add('on'); setArtColor(averageColor(img)); });
     img.addEventListener('error', () => img.classList.remove('on'));
     box.querySelectorAll('[data-media]').forEach((btn) => btn.addEventListener('click', async () => {
       haptic();
@@ -869,21 +875,16 @@ W.quotas = {
           p.updatedAt ? h('span', 'q-upd', fmtDur(Date.now() - p.updatedAt) + ' ago') : null));
         const compact = p.limits.length >= 4;
         const rings = h('div', 'q-rings' + (compact ? ' q-rings-grid' : ''));
+        rings.style.setProperty('--n', String(Math.max(1, p.limits.length)));
         for (const l of p.limits) {
           const pace = paceInfo(l);
           const dial = h('div', 'q-dial');
-          if (compact) {
-            dial.style.width = '86px';
-            dial.style.height = '86px';
-          }
           if (l.percent >= 95 || l.severity === 'critical') dial.style.setProperty('--qc', 'var(--err)');
           else if (l.percent >= 80 || l.severity === 'warning') dial.style.setProperty('--qc', 'var(--warn)');
           dial.innerHTML = ringSvg(l.percent, pace?.elapsed); // numbers only
-          const pctEl = h('div', 'q-pct', String(Math.round(l.percent)), h('small', null, '%'));
-          if (compact) pctEl.style.fontSize = 'calc(22px * var(--widget-font-scale, 1))';
-          dial.appendChild(pctEl);
-          rings.appendChild(h('div', 'q-ring', dial, h('div', 'q-label', quotaText(l.label)), p.id === 'codex' ? h('div', 'q-left', tpv('{n}% left', { n: Math.max(0, Math.round(100 - l.percent)) })) : null, h('div', 'q-reset', fmtReset(l.resetsAt) || quotaText(l.resetDescription) || ''),
-            pace ? h('div', 'q-pace ' + pace.cls, pace.text) : null));
+          dial.appendChild(h('div', 'q-pct', String(Math.round(l.percent)), h('small', null, '%')));
+          rings.appendChild(h('div', 'q-ring', dial, h('div', 'q-meta', h('div', 'q-label', quotaText(l.label)), p.id === 'codex' ? h('div', 'q-left', tpv('{n}% left', { n: Math.max(0, Math.round(100 - l.percent)) })) : null, h('div', 'q-reset', fmtReset(l.resetsAt) || quotaText(l.resetDescription) || ''),
+            pace ? h('div', 'q-pace ' + pace.cls, pace.text) : null)));
         }
         if (!p.limits.length) rings.appendChild(h('div', 'q-reset', tp('No data')));
         card.append(rings);
@@ -985,8 +986,8 @@ W.sessions = {
     const tokens = (n) => n == null ? '—' : n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'k' : String(n);
     const statusText = (s) => s.status === 'busy' ? t('sess.working') : s.status === 'waiting' ? t('sess.waiting') : s.status === 'shell' ? t('sess.shell') : s.status === 'completed' ? t('sess.completed') : s.status === 'failed' ? t('sess.failed') : s.status === 'stopped' ? t('sess.stopped') : s.status === 'unknown' ? tp('unknown') : s.outcome === 'completed' ? t('sess.completed') : s.outcome === 'failed' ? t('sess.failed') : s.outcome === 'aborted' ? t('sess.aborted') : t('sess.idle');
     // The tool each session comes from: one glyph in the list, a glyph and a name in the details panel.
-    const toolIcon = (tool) => tool === 'claude' ? '✳' : tool === 'codex' ? '◎' : tool === 'cursor' ? '◆' : tool === 'opencode' ? '◈' : tool === 'antigravity' ? Q_STYLE.antigravity.logo : tool === 'grok' ? Q_STYLE.grok.logo : tool === 'workbuddy' ? '❖' : tool === 'pi' ? 'π' : tool === 'gentle-shell' ? '❯' : tool === 'vibe' ? '◇' : '◎';
-    const toolTitle = (tool) => tool === 'claude' ? 'Claude Code' : tool === 'codex' ? 'Codex' : tool === 'cursor' ? 'Cursor' : tool === 'opencode' ? 'OpenCode' : tool === 'antigravity' ? 'Antigravity' : tool === 'grok' ? 'Grok' : tool === 'workbuddy' ? 'WorkBuddy' : tool === 'pi' ? 'Pi' : tool === 'gentle-shell' ? 'Gentle Shell' : tool === 'vibe' ? 'Mistral Vibe' : 'Codex';
+    const toolIcon = (tool) => tool === 'claude' ? '✳' : tool === 'codex' ? '◎' : tool === 'cursor' ? '◆' : tool === 'opencode' ? '◈' : tool === 'antigravity' ? Q_STYLE.antigravity.logo : tool === 'grok' ? Q_STYLE.grok.logo : tool === 'workbuddy' ? '❖' : tool === 'pi' ? 'π' : tool === 'gentle-shell' ? '❯' : tool === 'vibe' ? '◇' : tool === 'cline' ? '⌬' : '◎';
+    const toolTitle = (tool) => tool === 'claude' ? 'Claude Code' : tool === 'codex' ? 'Codex' : tool === 'cursor' ? 'Cursor' : tool === 'opencode' ? 'OpenCode' : tool === 'antigravity' ? 'Antigravity' : tool === 'grok' ? 'Grok' : tool === 'workbuddy' ? 'WorkBuddy' : tool === 'pi' ? 'Pi' : tool === 'gentle-shell' ? 'Gentle Shell' : tool === 'vibe' ? 'Mistral Vibe' : tool === 'cline' ? 'Cline' : 'Codex';
     const ageText = (since) => Date.now() - since < 60_000 ? 'just now' : shortDur(Date.now() - since) + ' ago';
     // A session's title is the main label and the project folder goes under it: Claude Code sends it only while
     // Settings › Claude Code › "Show session titles on the phone" is on, OpenCode only while "Show OpenCode session

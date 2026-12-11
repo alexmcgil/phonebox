@@ -4,6 +4,8 @@
 const { test, expect } = require('@playwright/test');
 
 const generalCards = (page) => page.locator('#nav a[data-slug]');
+// The index has one row per General card: compared with the cards on the page, so a new card needs no edit here.
+const cardCount = (page) => page.locator('#general .card').count();
 const card = (page, slug) => page.locator(`#general .card[data-slug="${slug}"]`);
 
 test('the index groups every general setting under its area', async ({ page }) => {
@@ -13,10 +15,13 @@ test('the index groups every general setting under its area', async ({ page }) =
   await expect(page.locator('#nav .idx-title')).toHaveText([
     'Layout', 'Widgets & data', 'Connections', 'Device', 'AI agents', 'System',
   ]);
-  await expect(generalCards(page)).toHaveCount(44);
+  // a floor, so a card that disappears from the page is still noticed
+  expect(await cardCount(page)).toBeGreaterThanOrEqual(44);
+  await expect(generalCards(page)).toHaveCount(await cardCount(page));
   // One row per card in the DOM, and each row sits in the area its card declares.
   await expect(page.locator('#nav .idx-group[data-area="device"] a[data-slug]')).toHaveCount(9);
   await expect(page.locator('#nav a[data-slug="night"]')).toBeVisible();
+  await expect(page.locator('#nav .idx-group[data-area="system"] a[data-slug="localPort"]')).toHaveCount(1);
 });
 
 test('every card declares its area, so a new card cannot drop out of the index', async ({ page }) => {
@@ -59,7 +64,7 @@ test('the filter narrows the index and keeps the open setting open', async ({ pa
   await expect(page.locator('#nav a[data-slug="display"]')).toBeHidden();
   await expect(card(page, 'display')).toBeVisible();
   await page.locator('#idxFilter').fill('');
-  await expect(page.locator('#nav a[data-slug="stocks"]')).toBeVisible();
+  await expect(generalCards(page)).toHaveCount(await cardCount(page));
 });
 
 test('a filter with no match says so and keeps a way back', async ({ page }) => {
@@ -68,7 +73,7 @@ test('a filter with no match says so and keeps a way back', async ({ page }) => 
   await expect(page.locator('#idxEmpty')).toBeVisible();
   await page.locator('#idxClear').click();
   await expect(page.locator('#idxEmpty')).toBeHidden();
-  await expect(page.locator('#nav a[data-slug="display"]')).toBeVisible();
+  await expect(generalCards(page)).toHaveCount(await cardCount(page));
 });
 
 test('the old section links still show every card of the section', async ({ page }) => {
